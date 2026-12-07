@@ -1,27 +1,73 @@
 services:
+  # Long-running h2c API: /manifest (103 Early Hints + final JSON),
+  # /artifact?candidate=alpha|beta and the weighted-round /artifact?size=.
   h2-bandwidth-server:
     build: .
     image: h2-bandwidth-shifter:latest
-    container_name: h2-bandwidth-server
+    container_name: h2-prefetch-server
     ports:
       - "8080:8080"
-    environment:
-      # Shared per-connection DATA budget per round and round cadence.
-      H2_ROUND_BUDGET: "5000"
-      H2_ROUND_INTERVAL: "0.1"
+    environment: &server-env
+      H2_HOST: "0.0.0.0"
+      H2_PORT: "8080"
+      # Per-connection weighted round budget / cadence shared by every stream.
+      H2_ROUND_BUDGET: "32768"
+      H2_ROUND_INTERVAL: "0.05"
       H2_MAX_FRAME_PAYLOAD: "16384"
       H2_DEFAULT_ARTIFACT_SIZE: "200000"
-      H2_PORT: "8080"
+      # Deterministic catalog sizes (bytes).
+      ALPHA_ARTIFACT_SIZE: "98304"
+      BETA_ARTIFACT_SIZE: "196608"
+      NORMAL_ARTIFACT_SIZE: "131072"
+      # Server-side delay between the 103 hints and the final manifest.
+      MANIFEST_DELAY_HIT: "1.2"
+      MANIFEST_DELAY_SWITCH: "1.2"
+      MANIFEST_DELAY_STAGED_FULL: "3.0"
+      MANIFEST_DELAY_FAIL: "0.3"
+      # Client-side prefetch staging cap (before the formal manifest) and the
+      # tighter cap used by the dedicated staging-full demo.
+      PREFETCH_STAGE_MAX_BYTES: "2097152"
+      PREFETCH_STAGE_FULL_MAX_BYTES: "49152"
+      PREFETCH_INITIAL_WINDOW: "16384"
     restart: unless-stopped
     healthcheck:
-      # h2c needs an HTTP/2 client; the in-image python can speak it.
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import socket; s=socket.create_connection(('127.0.0.1', 8080), 2); s.sendall(b'PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n'); s.close()",
-        ]
-      interval: 10s
+      # Real h2c prior-knowledge GET /healthz (the image has hyper-h2).
+      test: ["CMD", "python", "-m", "app.healthcheck"]
+      interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 12
+      start_period: 3s
+
+  # One-shot demo runner: hit -> switch -> staged-full -> fail, each on its
+  # own HTTP/2 connection. Verified files + JSON report land in ./delivered.
+  #   docker compose run --rm prefetch-demo
+  prefetch-demo:
+    build: .
+    image: h2-bandwidth-shifter:latest
+    container_name: h2-prefetch-demo
+    depends_on:
+      h2-bandwidth-server:
+        condition: service_healthy
+    environment:
+      <<: *server-env
+    command:
+      - python
+      - -m
+      - app.prefetch_client
+      - --mode
+      - all
+      - --host
+      - h2-bandwidth-server
+      - --port
+      - "8080"
+      - --out-dir
+      - /srv/delivered
+      - --report-json
+      - /srv/delivered/report.json
+    volumes:
+      - ./delivered:/srv/delivered
+    restart: "no"
+
+  # Optional legacy weighted-priority / pause-resume demo against the server:
+  #   docker compose run --rm h2-bandwidth-server \
+  #     python -m app.demo_client --host h2-bandwidth-server --port 8080

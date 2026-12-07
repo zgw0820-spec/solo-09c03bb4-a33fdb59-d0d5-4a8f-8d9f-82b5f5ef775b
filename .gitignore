@@ -1,6 +1,8 @@
 __pycache__/
 *.pyc
-*.log
+.git/
 .venv/
 venv/
-.git/
+*.log
+# Verified artifacts + JSON reports produced by the demo client / selftest.
+delivered/
