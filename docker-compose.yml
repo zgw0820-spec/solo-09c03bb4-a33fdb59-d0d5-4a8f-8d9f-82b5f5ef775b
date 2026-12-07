@@ -1,0 +1,27 @@
+services:
+  h2-bandwidth-server:
+    build: .
+    image: h2-bandwidth-shifter:latest
+    container_name: h2-bandwidth-server
+    ports:
+      - "8080:8080"
+    environment:
+      # Shared per-connection DATA budget per round and round cadence.
+      H2_ROUND_BUDGET: "5000"
+      H2_ROUND_INTERVAL: "0.1"
+      H2_MAX_FRAME_PAYLOAD: "16384"
+      H2_DEFAULT_ARTIFACT_SIZE: "200000"
+      H2_PORT: "8080"
+    restart: unless-stopped
+    healthcheck:
+      # h2c needs an HTTP/2 client; the in-image python can speak it.
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import socket; s=socket.create_connection(('127.0.0.1', 8080), 2); s.sendall(b'PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n'); s.close()",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
